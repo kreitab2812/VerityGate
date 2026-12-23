@@ -2,14 +2,16 @@ name: CI & Docker Build
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
-  test-backend:
+  api:
     runs-on: ubuntu-latest
-    
     services:
       postgres:
         image: postgres:15
@@ -17,109 +19,70 @@ jobs:
           POSTGRES_USER: admin
           POSTGRES_PASSWORD: adminpassword
           POSTGRES_DB: event_checkin
-        ports:
-          - "5432:5432"
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-          
-      - name: Install system dependencies for OpenCV
-        run: sudo apt-get update && sudo apt-get install -y libgl1
-          
-      - name: Install dependencies
+          python-version: '3.12'
+      - run: |
+          cp .env.example .env
+          docker compose config --quiet
+          python -m compileall -q services scripts/dev
+          bash -n scripts/db/backup_db.sh
+          bash -n scripts/db/restore_db.sh
+      - working-directory: services/api
         run: |
-          cd backend
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install "numpy<2" "opencv-python<4.11" "tensorflow==2.16.1" "tf-keras==2.16.0" "httpx<0.28.0" pytest
-          
-      - name: Start RabbitMQ and MinIO
-        run: |
-          docker run -d --network host --name rabbitmq rabbitmq:3
-          docker run -d --network host --name minio -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin minio/minio server /data
-          sleep 5
-          docker exec minio mkdir -p /data/event-logs
-          docker exec minio mkdir -p /data/avatars
-          echo "127.0.0.1 minio rabbitmq" | sudo tee -a /etc/hosts
-          
-      - name: Run Pytest
-        env:
-          DATABASE_URL: "postgresql://admin:adminpassword@localhost:5432/event_checkin"
-          TF_USE_LEGACY_KERAS: "1"
-          MINIO_ACCESS_KEY: "minioadmin"
-          MINIO_SECRET_KEY: "minioadmin"
-          RABBITMQ_USER: "guest"
-          RABBITMQ_PASSWORD: "guest"
-        run: |
-          cd backend
-          python -m pytest tests/
-          
-  test-frontend:
+          python -m pip install -r requirements-test.txt
+          cp ../../.env.example .env
+          export DATABASE_URL=postgresql://admin:adminpassword@localhost:5432/event_checkin
+          alembic upgrade head
+          alembic check
+          TEST_POSTGRES_URL="$DATABASE_URL" python -m pytest -q
+
+  web:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        app: [admin, kiosk]
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-          
-      - name: Test Admin
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/${{ matrix.app }}/package-lock.json
+      - working-directory: web/${{ matrix.app }}
         run: |
-          cd frontend-admin
-          npm install --legacy-peer-deps
-          npm run test
-          
-      - name: Test Kiosk
-        run: |
-          cd frontend-kiosk
-          npm install --legacy-peer-deps
-          npm run test
+          npm ci
+          npm test
+          npm run build
 
-  build-and-push:
-    needs: [test-backend, test-frontend]
+  images:
+    needs: [api, web]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-      
+    strategy:
+      matrix:
+        include:
+          - { path: services/api, image: backend }
+          - { path: services/worker, image: worker }
+          - { path: web/admin, image: admin }
+          - { path: web/kiosk, image: kiosk }
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Log in to the Container registry
-        uses: docker/login-action@v3
+      - run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-          
-      - name: Build and push Backend
-        uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@v5
         with:
-          context: ./backend
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/btl-backend:latest
-          
-      - name: Build and push Admin
-        uses: docker/build-push-action@v5
-        with:
-          context: ./frontend-admin
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/btl-admin:latest
-          
-      - name: Build and push Kiosk
-        uses: docker/build-push-action@v5
-        with:
-          context: ./frontend-kiosk
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/btl-kiosk:latest
+          context: ./${{ matrix.path }}
+          push: ${{ github.event_name == 'push' }}
+          tags: ghcr.io/${{ env.OWNER }}/btl-${{ matrix.image }}:latest

@@ -43,8 +43,8 @@ services:
     image: minio/minio:latest
     container_name: minio_storage
     environment:
-      - MINIO_ROOT_USER=${MINIO_USER}
-      - MINIO_ROOT_PASSWORD=${MINIO_PASSWORD}
+      - MINIO_ROOT_USER=${MINIO_ACCESS_KEY}
+      - MINIO_ROOT_PASSWORD=${MINIO_SECRET_KEY}
     ports:
       - "9005:9000"
       - "9001:9001"
@@ -57,13 +57,13 @@ services:
   # 2. KHOI LOGIC NGHIEP VU (BACKEND & WORKER)
   # ==========================================
   backend_api:
-    build: ./backend
+    build: ./services/api
     container_name: backend_api
-    env_file: 
+    env_file:
       - .env
     ports:
-      - "8000:8000"  # [FIX]: Cổng này giúp cậu vào được /docs để test
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+      - "8000:8000"
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -74,23 +74,23 @@ services:
       minio:
         condition: service_started
     volumes:
-      - ./backend/temp_images:/code/temp_images:z
+      - ./temp_images:/code/temp_images:z
       - deepface_models:/root/.deepface:z
     restart: unless-stopped
 
   ai_worker:
-    build: ./worker
+    build: ./services/worker
     container_name: ai_worker
-    env_file: 
+    env_file:
       - .env
-    command: python -u worker.py 
+    command: python -u worker.py
     depends_on:
       rabbitmq:
         condition: service_healthy
       qdrant:
         condition: service_started
     volumes:
-      - ./backend/temp_images:/code/temp_images:z
+      - ./temp_images:/code/temp_images:z
       - deepface_models:/root/.deepface:z
     deploy:
       resources:
@@ -98,25 +98,25 @@ services:
           cpus: '2.0'
           memory: 4G
     restart: unless-stopped
-    
+
   cleanup_worker:
-    build: ./worker  # [FIX]: Đổi từ ./backend sang ./worker cho chuẩn cấu trúc mới
+    build: ./services/worker
     container_name: cleanup_worker
     command: python -m tasks.cleanup_task
     volumes:
-      - ./backend/temp_images:/code/temp_images:z
+      - ./temp_images:/code/temp_images:z
     restart: unless-stopped
 
   # ==========================================
   # 3. KHOI GIAO DIEN (REACTJS)
   # ==========================================
   frontend_kiosk:
-    build: ./frontend-kiosk
+    build: ./web/kiosk
     container_name: frontend_kiosk
     restart: unless-stopped
 
   frontend_admin:
-    build: ./frontend-admin
+    build: ./web/admin
     container_name: frontend_admin
     restart: unless-stopped
 
@@ -127,16 +127,16 @@ services:
     image: nginx:alpine
     container_name: nginx_proxy
     volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro,z
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro,z
     ports:
-      - "4000:80"       
-      - "5000:8080"     
+      - "4000:80"
+      - "5000:8080"
     depends_on:
       - backend_api
       - frontend_kiosk
       - frontend_admin
     restart: unless-stopped
-    
+
   # ==========================================
   # 5. HE THONG GIAM SAT (MONITORING)
   # ==========================================
@@ -144,7 +144,7 @@ services:
     image: prom/prometheus:latest
     container_name: prometheus
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
       - ./prometheus_data:/prometheus:z
     ports:
       - "9090:9090"
