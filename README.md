@@ -186,7 +186,7 @@ Các test API mô phỏng nhận diện và các dịch vụ ngoài. Chưa có p
 ## Cấu trúc dự án
 
 ```text
-TicketFaceRecognition/
+VerityGate/
 ├── .github/workflows/      Kiểm thử và build image
 ├── services/
 │   ├── api/                FastAPI, Alembic và pytest
