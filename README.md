@@ -2,7 +2,7 @@
   <img src="docs/assets/ticket-face-3d.png" width="180" alt="Logo TicketFaceRecognition" />
 </p>
 
-<h1 align="center">TicketFaceRecognition</h1>
+<h1 align="center">VerityGate</h1>
 
 <p align="center">
   <img alt="Course • AI system development practice" src="https://img.shields.io/badge/Course-AI%20system%20development%20practice-3730A3?style=for-the-badge&amp;labelColor=102536" />
